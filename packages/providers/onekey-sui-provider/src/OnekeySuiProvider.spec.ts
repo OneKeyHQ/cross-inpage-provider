@@ -322,6 +322,50 @@ describe('OnekeySuiStandardWallet', () => {
     expect(Array.from(res.accounts[0].publicKey)).toEqual(new Array(32).fill(0x11));
   });
 
+  it('waits for superseding accountChanged notification so connect never returns empty accounts', async () => {
+    const { provider, mocks, emitter } = createMockProvider();
+    mocks.hasPermissions.mockResolvedValueOnce(false).mockResolvedValue(true);
+
+    let resolveConnectChain!: (chain: string) => void;
+    let resolveEventChain!: (chain: string) => void;
+    const connectChainPromise = new Promise<string>((resolve) => {
+      resolveConnectChain = resolve;
+    });
+    const eventChainPromise = new Promise<string>((resolve) => {
+      resolveEventChain = resolve;
+    });
+
+    mocks.getActiveChain
+      .mockReturnValueOnce(connectChainPromise)
+      .mockReturnValueOnce(eventChainPromise);
+
+    const wallet = new OnekeySuiStandardWallet(provider);
+    const connectPromise = wallet.features['standard:connect'].connect();
+
+    // Wait until $connect() is suspended inside its handleAccountSwitch getActiveChain() call
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    // Concurrent accountChanged notification supersedes $connect()'s switch
+    const latestAddress = `0x${'ef'.repeat(32)}`;
+    emitter.emit('accountChanged', { address: latestAddress, publicKey: '44'.repeat(32) });
+
+    // Original $connect() getActiveChain resolves first, while notification is still pending
+    resolveConnectChain('sui:mainnet');
+    let settled = false;
+    void connectPromise.then(() => {
+      settled = true;
+    });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(settled).toBe(false);
+
+    // Once superseding notification resolves, connect() returns the loaded account
+    resolveEventChain('sui:mainnet');
+    const res = await connectPromise;
+    expect(res.accounts).toHaveLength(1);
+    expect(res.accounts[0].address).toBe(latestAddress);
+    expect(res.accounts[0].chains).toEqual(['sui:mainnet']);
+  });
+
   it('prevents disconnect race from resurrecting account and keeps latest account on out-of-order switch', async () => {
     const { provider, mocks, emitter } = createMockProvider();
     mocks.hasPermissions.mockResolvedValueOnce(false).mockResolvedValue(true);

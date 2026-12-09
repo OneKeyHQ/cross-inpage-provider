@@ -103,6 +103,7 @@ export class OnekeySuiStandardWallet implements Wallet {
   _account: ReadonlyWalletAccount | null;
   private _accountRevision = 0;
   private _disconnectRevision = 0;
+  private _pendingAccountSwitch: Promise<void> | null = null;
 
   get name() {
     return this.options?.name ?? this._name;
@@ -277,6 +278,7 @@ export class OnekeySuiStandardWallet implements Wallet {
   handleDisconnected = () => {
     this._disconnectRevision += 1;
     this._accountRevision += 1;
+    this._pendingAccountSwitch = null;
     const hadAccount = this._account !== null;
     this._account = null;
     if (hadAccount) {
@@ -316,21 +318,41 @@ export class OnekeySuiStandardWallet implements Wallet {
     const revision = this._accountRevision;
     const { address, publicKey } = payload;
 
-    const activateChain = await this.getActiveChain();
-    if (revision !== this._accountRevision) {
-      return;
-    }
-    const chains: IdentifierArray = activateChain ? [activateChain] : [];
-    this._account = this._createWalletAccount({
-      address,
-      publicKey: parsePublicKeyBytes(publicKey),
-      chains,
-    });
+    const run: Promise<void> = (async () => {
+      try {
+        const activateChain = await this.getActiveChain();
+        if (revision !== this._accountRevision) {
+          return;
+        }
+        const chains: IdentifierArray = activateChain ? [activateChain] : [];
+        this._account = this._createWalletAccount({
+          address,
+          publicKey: parsePublicKeyBytes(publicKey),
+          chains,
+        });
 
-    this._events.emit('change', {
-      accounts: this.accounts,
-      chains,
-    });
+        this._events.emit('change', {
+          accounts: this.accounts,
+          chains,
+        });
+      } finally {
+        if (revision === this._accountRevision) {
+          this._pendingAccountSwitch = null;
+        }
+      }
+    })();
+
+    this._pendingAccountSwitch = run;
+    await run;
+    // If a newer account notification superseded this switch, wait for it so
+    // callers like `$connect()` do not return empty accounts prematurely.
+    while (this._pendingAccountSwitch !== null && this._pendingAccountSwitch !== run) {
+      const latest: Promise<void> = this._pendingAccountSwitch;
+      await latest.catch(() => undefined);
+      if (this._pendingAccountSwitch === latest) {
+        break;
+      }
+    }
   };
 
   handleNetworkSwitch = (payload: { network: string }) => {

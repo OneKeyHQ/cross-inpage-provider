@@ -52,9 +52,12 @@ type SignTransactionBlockInput = Omit<SuiSignTransactionBlockInput, 'transaction
   blockSerialize: string;
   walletSerialize: string;
 };
-type SignMessageInput = SuiSignMessageInput & { messageSerialize: string; walletSerialize: string };
+type SignMessageInput = Omit<SuiSignMessageInput, 'message'> & {
+  messageSerialize: string;
+  walletSerialize: string;
+};
 
-type SignPersonalMessageInput = SuiSignPersonalMessageInput & {
+type SignPersonalMessageInput = Omit<SuiSignPersonalMessageInput, 'message'> & {
   messageSerialize: string;
   walletSerialize: string;
 };
@@ -70,14 +73,66 @@ type OneKeySuiSignAndExecuteTransactionInput = Omit<
   transaction: string;
 };
 
-type SuiSerializableTransaction = {
-  serialize?: () => string;
-  toJSON?: (options?: { supportedIntents?: string[] }) => string | Promise<string>;
-};
+type SuiSerializableTransaction =
+  | string
+  | {
+      serialize?: () => string;
+      toJSON?: (options?: { supportedIntents?: string[] }) => string | Promise<string>;
+    };
 
-const SUI_SUPPORTED_TRANSACTION_INTENTS = ['CoinWithBalance'];
+export const SUI_SUPPORTED_TRANSACTION_INTENTS = ['CoinWithBalance'] as const;
+
+function isValidByteArray(value: unknown): value is readonly number[] | Uint8Array {
+  if (value instanceof Uint8Array) {
+    return value.length > 0;
+  }
+  if (!Array.isArray(value) || value.length === 0) {
+    return false;
+  }
+  const items = value as readonly unknown[];
+  for (let i = 0; i < items.length; i += 1) {
+    const item = items[i];
+    if (typeof item !== 'number' || !Number.isInteger(item) || item < 0 || item > 255) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function bytesToBase64(bytes: readonly number[] | Uint8Array): string {
+  if (typeof btoa === 'function') {
+    let binary = '';
+    for (let i = 0; i < bytes.length; i += 1) {
+      binary += String.fromCharCode(bytes[i]);
+    }
+    return btoa(binary);
+  }
+  return Buffer.from(bytes).toString('base64');
+}
+
+function normalizeSignAndExecuteTransactionOutput(
+  result: unknown,
+): SuiSignAndExecuteTransactionOutput {
+  if (!result || typeof result !== 'object') {
+    return result as SuiSignAndExecuteTransactionOutput;
+  }
+  const output = result as Record<string, unknown>;
+  if (typeof output.effects !== 'string' && isValidByteArray(output.rawEffects)) {
+    return {
+      ...output,
+      effects: bytesToBase64(output.rawEffects),
+    } as unknown as SuiSignAndExecuteTransactionOutput;
+  }
+  return output as unknown as SuiSignAndExecuteTransactionOutput;
+}
 
 async function serializeSuiTransaction(transaction: SuiSerializableTransaction) {
+  if (typeof transaction === 'string') {
+    return transaction;
+  }
+  if (!transaction || typeof transaction !== 'object') {
+    throw new Error('Invalid Sui transaction');
+  }
   if (transaction.toJSON) {
     return transaction.toJSON({
       supportedIntents: [...SUI_SUPPORTED_TRANSACTION_INTENTS],
@@ -90,6 +145,12 @@ async function serializeSuiTransaction(transaction: SuiSerializableTransaction) 
 }
 
 async function serializeSuiTransactionBlock(transaction: SuiSerializableTransaction) {
+  if (typeof transaction === 'string') {
+    return transaction;
+  }
+  if (!transaction || typeof transaction !== 'object') {
+    throw new Error('Invalid Sui transaction');
+  }
   if (transaction.serialize) {
     try {
       return transaction.serialize();
@@ -316,6 +377,8 @@ class ProviderSui extends ProviderSuiBase implements IProviderSui {
       params: {
         account: input.account,
         chain: input.chain,
+        ...(input.options ? { options: input.options } : {}),
+        ...(input.requestType ? { requestType: input.requestType } : {}),
         walletSerialize: JSON.stringify(input.account),
         blockSerialize: await serializeSuiTransactionBlock(input.transactionBlock),
       },
@@ -340,7 +403,7 @@ class ProviderSui extends ProviderSuiBase implements IProviderSui {
     return this._callBridge({
       method: 'signMessage',
       params: {
-        ...input,
+        account: input.account,
         walletSerialize: JSON.stringify(input.account),
         messageSerialize: bytesToHex(input.message),
       },
@@ -353,7 +416,8 @@ class ProviderSui extends ProviderSuiBase implements IProviderSui {
     return this._callBridge({
       method: 'signPersonalMessage',
       params: {
-        ...input,
+        account: input.account,
+        ...(input.chain ? { chain: input.chain } : {}),
         walletSerialize: JSON.stringify(input.account),
         messageSerialize: bytesToHex(input.message),
       },
@@ -374,7 +438,7 @@ class ProviderSui extends ProviderSuiBase implements IProviderSui {
   async signAndExecuteTransaction(
     input: SuiSignAndExecuteTransactionInput,
   ): Promise<SuiSignAndExecuteTransactionOutput> {
-    return this._callBridge({
+    const result = await this._callBridge({
       method: 'signAndExecuteTransaction',
       params: {
         transaction: await serializeSuiTransaction(input.transaction),
@@ -382,6 +446,7 @@ class ProviderSui extends ProviderSuiBase implements IProviderSui {
         chain: input.chain,
       },
     });
+    return normalizeSignAndExecuteTransactionOutput(result);
   }
 
   isConnected() {

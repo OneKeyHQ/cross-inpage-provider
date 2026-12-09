@@ -67,7 +67,33 @@ enum Feature {
   SUI__SIGN_TRANSACTION = 'sui:signTransaction',
 }
 
-class OnekeySuiStandardWallet implements Wallet {
+function parsePublicKeyBytes(publicKey: string | Uint8Array | null | undefined): Uint8Array {
+  if (publicKey instanceof Uint8Array) {
+    return new Uint8Array(publicKey);
+  }
+  if (typeof publicKey !== 'string') {
+    return new Uint8Array();
+  }
+  const normalized = publicKey.trim().replace(/^0x/i, '');
+  if (!normalized || normalized.length % 2 !== 0 || !/^[0-9a-f]+$/i.test(normalized)) {
+    return new Uint8Array();
+  }
+  return hexToBytes(normalized);
+}
+
+function areBytesEqual(a: Uint8Array, b: Uint8Array): boolean {
+  if (a.length !== b.length) {
+    return false;
+  }
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i] !== b[i]) {
+      return false;
+    }
+  }
+  return true;
+}
+
+export class OnekeySuiStandardWallet implements Wallet {
   readonly version = '1.0.0' as const;
   readonly _name = 'OneKey Wallet' as const;
   readonly provider: ProviderSui;
@@ -75,6 +101,8 @@ class OnekeySuiStandardWallet implements Wallet {
 
   _events: Emitter<WalletEventsMap>;
   _account: ReadonlyWalletAccount | null;
+  private _accountRevision = 0;
+  private _disconnectRevision = 0;
 
   get name() {
     return this.options?.name ?? this._name;
@@ -140,7 +168,7 @@ class OnekeySuiStandardWallet implements Wallet {
     this._account = null;
     this.options = options;
     this.subscribeEventFromBackend();
-    void this.$connected();
+    void this.$connected().catch(() => undefined);
   }
 
   $on: StandardEventsOnMethod = (event, listener) => {
@@ -149,21 +177,35 @@ class OnekeySuiStandardWallet implements Wallet {
   };
 
   $connected = async () => {
+    const disconnectRevision = this._disconnectRevision;
     if (!(await this.$hasPermissions(['viewAccount']))) {
       return;
     }
+    if (disconnectRevision !== this._disconnectRevision) {
+      return;
+    }
     const accounts = await this.provider.getAccounts();
+    if (disconnectRevision !== this._disconnectRevision) {
+      return;
+    }
     const [account] = accounts;
+    if (!account) {
+      return;
+    }
 
     const activateAccount = this._account;
-    if (activateAccount && activateAccount.address === account.address) {
+    const nextPublicKey = parsePublicKeyBytes(account.publicKey);
+    if (
+      activateAccount &&
+      activateAccount.address === account.address &&
+      activateAccount.chains.length > 0 &&
+      areBytesEqual(new Uint8Array(activateAccount.publicKey), nextPublicKey)
+    ) {
       return { accounts: this.accounts };
     }
 
-    if (account) {
-      await this.handleAccountSwitch(account);
-      return { accounts: this.accounts };
-    }
+    await this.handleAccountSwitch(account);
+    return { accounts: this.accounts };
   };
 
   $connect: StandardConnectMethod = async (input) => {
@@ -173,13 +215,14 @@ class OnekeySuiStandardWallet implements Wallet {
 
     await this.$connected();
 
-    return { accounts: this.accounts };
+    return {
+      accounts: this.accounts,
+    };
   };
 
   $disconnect: StandardDisconnectMethod = async () => {
     await this.provider.disconnect();
-    this._account = null;
-    this._events.all.clear();
+    this.handleDisconnected();
   };
 
   getActiveChain() {
@@ -224,20 +267,38 @@ class OnekeySuiStandardWallet implements Wallet {
 
     this.provider.onAccountChange((account) => {
       if (!account) {
+        this.handleDisconnected();
         return;
       }
-      void this.handleAccountSwitch(account);
+      void this.handleAccountSwitch(account).catch(() => undefined);
     });
   }
 
-  handleAccountSwitch = async (payload: AccountInfo) => {
-    const { address, publicKey } = payload;
+  handleDisconnected = () => {
+    this._disconnectRevision += 1;
+    this._accountRevision += 1;
+    const hadAccount = this._account !== null;
+    this._account = null;
+    if (hadAccount) {
+      this._events.emit('change', {
+        accounts: [],
+      });
+    }
+  };
 
-    const activateChain = await this.getActiveChain();
-    this._account = new ReadonlyWalletAccount({
-      address: address,
-      publicKey: hexToBytes(publicKey),
-      chains: activateChain ? [activateChain] : [],
+  private _createWalletAccount({
+    address,
+    publicKey,
+    chains,
+  }: {
+    address: string;
+    publicKey: Uint8Array;
+    chains: IdentifierArray;
+  }) {
+    return new ReadonlyWalletAccount({
+      address,
+      publicKey,
+      chains,
       features: [
         Feature.STANDARD__CONNECT,
         Feature.SUI__SIGN_AND_EXECUTE_TRANSACTION_BLOCK,
@@ -248,19 +309,44 @@ class OnekeySuiStandardWallet implements Wallet {
         Feature.SUI__SIGN_TRANSACTION,
       ],
     });
+  }
+
+  handleAccountSwitch = async (payload: AccountInfo) => {
+    this._accountRevision += 1;
+    const revision = this._accountRevision;
+    const { address, publicKey } = payload;
+
+    const activateChain = await this.getActiveChain();
+    if (revision !== this._accountRevision) {
+      return;
+    }
+    const chains: IdentifierArray = activateChain ? [activateChain] : [];
+    this._account = this._createWalletAccount({
+      address,
+      publicKey: parsePublicKeyBytes(publicKey),
+      chains,
+    });
 
     this._events.emit('change', {
       accounts: this.accounts,
-      chains: activateChain ? [activateChain] : [],
+      chains,
     });
   };
 
   handleNetworkSwitch = (payload: { network: string }) => {
     const { network } = payload;
+    const chains: IdentifierArray = [network as IdentifierString];
+    if (this._account) {
+      this._account = this._createWalletAccount({
+        address: this._account.address,
+        publicKey: new Uint8Array(this._account.publicKey),
+        chains,
+      });
+    }
 
     this._events.emit('change', {
       accounts: this.accounts,
-      chains: [network as IdentifierString],
+      chains,
     });
   };
 }

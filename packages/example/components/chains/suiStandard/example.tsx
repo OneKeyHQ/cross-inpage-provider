@@ -6,63 +6,40 @@
 /* eslint-disable no-unsafe-optional-chaining */
 /* eslint-disable @typescript-eslint/no-unsafe-assignment */
 import { dapps } from './dapps.config';
-import { useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef } from 'react';
 import { hexToBytes, bytesToHex } from '@noble/hashes/utils';
 import { useWallet } from '../../../components/connect/WalletContext';
 import DappList from '../../../components/DAppList';
 import params from './params';
-// @mysten/sui 2.x: the JSON-RPC client + helpers moved to /jsonRpc
-// (SuiClient -> SuiJsonRpcClient, getFullnodeUrl -> getJsonRpcFullnodeUrl)
-import {
-  getJsonRpcFullnodeUrl as getFullnodeUrl,
-  SuiJsonRpcClient as SuiClient,
-} from '@mysten/sui/jsonRpc';
+import { SuiGrpcClient } from '@mysten/sui/grpc';
 import { SUI_TYPE_ARG, isValidSuiAddress, normalizeSuiAddress } from '@mysten/sui/utils';
-import type { CoinStruct } from '@mysten/sui/jsonRpc';
 import { bcs } from '@mysten/sui/bcs';
-
 import {
   ConnectButton,
+  createDAppKit,
+  DAppKitProvider,
   useCurrentAccount,
-  useSignTransaction,
-  useSignAndExecuteTransaction,
-  useSignPersonalMessage,
-  useSuiClient,
-  useWallets,
-  useDisconnectWallet,
-  useConnectWallet,
-  useCurrentWallet,
-  useAccounts,
-  WalletProvider,
-  SuiClientProvider,
-  createNetworkConfig,
-} from '@mysten/dapp-kit';
+  useCurrentClient,
+  useCurrentNetwork,
+  useDAppKit,
+  useWalletConnection,
+} from '@mysten/dapp-kit-react';
+import { getWalletAccountForUiWalletAccount, getWalletForHandle } from '@wallet-standard/ui-registry';
+import type {
+  SuiSignAndExecuteTransactionBlockFeature,
+  SuiSignTransactionBlockFeature,
+} from '@mysten/wallet-standard';
 import InfoLayout from '../../../components/InfoLayout';
 import { Transaction } from '@mysten/sui/transactions';
 import { verifyPersonalMessageSignature, verifyTransactionSignature } from '@mysten/sui/verify';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import '@mysten/dapp-kit/dist/index.css';
 import { useSignMessage } from './useSignMessage';
 import { ApiGroup, ApiPayload } from '../../ApiActuator';
-import { sponsorTransaction } from './utils';
+import { createSuiClient, sponsorTransaction } from './utils';
 import { ApiComboboxRef, ApiForm, ApiFormRef } from '../../ApiForm';
 import BigNumber from 'bignumber.js';
 import { useAtom } from 'jotai';
 import { useFormContext } from '../../ApiForm/hooks/useFormContext';
-
-export function normalizeSuiCoinType(coinType: string): string {
-  if (coinType !== SUI_TYPE_ARG) {
-    const [normalAddress, module, name] = coinType.split('::');
-    if (module && name) {
-      try {
-        return `${normalizeSuiAddress(normalAddress).toLowerCase()}::${module}::${name}`;
-      } catch {
-        // pass
-      }
-    }
-  }
-  return coinType;
-}
 
 const UNSAFE_MULTI_RECIPIENT_DEMO_ADDRESSES = new Set([
   '0x0000000000000000000000000000000000000000000000000000000000000000',
@@ -134,7 +111,7 @@ function AssetInfoView({
   client,
 }: {
   viewRef: ApiFormRef | undefined;
-  client: SuiClient;
+  client: SuiGrpcClient;
 }) {
   const { store } = useFormContext();
   const [field] = useAtom(store.fieldAtom<string>('asset'));
@@ -143,10 +120,10 @@ function AssetInfoView({
     if (viewRef) {
       void (async () => {
         try {
-          const coinInfo = await client.getCoinMetadata({ coinType: field.value });
-          viewRef?.setValue(
+          const { coinMetadata: coinInfo } = await client.getCoinMetadata({ coinType: field.value });
+          viewRef.setValue(
             'assetInfo',
-          `name: ${coinInfo?.name}, symbol: ${coinInfo?.symbol}, decimals: ${coinInfo?.decimals}`,
+            `name: ${coinInfo?.name}, symbol: ${coinInfo?.symbol}, decimals: ${coinInfo?.decimals}`,
           );
           viewRef?.setValue('assetDecimals', coinInfo?.decimals);
         } catch (error) {
@@ -160,46 +137,14 @@ function AssetInfoView({
 }
 
 function TransferForm() {
-  const client = useSuiClient();
+  const client = useCurrentClient({ dAppKit });
   const currentAccount = useCurrentAccount();
-  const { mutateAsync: signAndExecuteTransaction } = useSignAndExecuteTransaction();
+  const { signAndExecuteTransaction } = useDAppKit(dAppKit);
 
   const apiFromRef = useRef<ApiFormRef>(null);
-  const assetsComboboxRef = useRef<ApiComboboxRef<CoinStruct[]>>(null);
+  const assetsComboboxRef = useRef<ApiComboboxRef>(null);
 
-  const getCoins = async () => {
-    const coins = await client.getAllCoins({ owner: currentAccount?.address });
-
-    const coinTypes = coins.data.reduce((acc, coin) => {
-      const coinType = coin.coinType;
-
-      if (!acc.has(coinType)) {
-        acc.set(coinType, []);
-      }
-
-      acc.get(coinType)?.push(coin);
-
-      return acc;
-    }, new Map<string, CoinStruct[]>());
-
-    return coinTypes;
-  };
-
-  useEffect(() => {
-    if (currentAccount && currentAccount?.address) {
-      apiFromRef.current?.setValue('to', currentAccount.address);
-      void getCoins().then((coinTypes) => {
-        const options = Array.from(coinTypes.keys()).map((key) => {
-          return {
-            label: key,
-            value: key,
-            extra: coinTypes.get(key),
-          };
-        });
-        assetsComboboxRef.current?.setOptions(options);
-      });
-    }
-  }, [currentAccount]);
+  useAssetCombobox(apiFromRef, assetsComboboxRef);
 
   const handleTransfer = async () => {
     const from = currentAccount?.address;
@@ -210,7 +155,7 @@ function TransferForm() {
 
     const coinType = asset?.value;
 
-    const coins = (await client.getCoins({ owner: from, coinType, limit: 100 })).data;
+    const { objects: coins } = await client.listCoins({ owner: from, coinType, limit: 100 });
 
     const transfer = new Transaction();
 
@@ -228,19 +173,17 @@ function TransferForm() {
       throw new Error('Insufficient balance');
     }
 
-    const [primaryCoin, ...mergeCoins] = coins?.filter(
-      (coin) => normalizeSuiCoinType(coin.coinType) === normalizeSuiCoinType(coinType),
-    );
+    const [primaryCoin, ...mergeCoins] = coins;
 
     if (asset?.value === SUI_TYPE_ARG) {
       const coin = transfer.splitCoins(transfer.gas, [amountBNString]);
       transfer.transferObjects([coin], to);
     } else {
-      const primaryCoinInput = transfer.object(primaryCoin.coinObjectId);
+      const primaryCoinInput = transfer.object(primaryCoin.objectId);
       if (mergeCoins.length) {
         transfer.mergeCoins(
           primaryCoinInput,
-          mergeCoins.map((coin) => transfer.object(coin.coinObjectId)),
+          mergeCoins.map((coin) => transfer.object(coin.objectId)),
         );
       }
       const coin = transfer.splitCoins(primaryCoinInput, [amountBNString]);
@@ -250,7 +193,6 @@ function TransferForm() {
 
     const res: unknown = await signAndExecuteTransaction({
       transaction: transfer,
-      account: currentAccount,
     });
     apiFromRef.current?.setValue('result', JSON.stringify(res));
   };
@@ -280,52 +222,43 @@ function TransferForm() {
   );
 }
 
-// 复用 TransferForm 的资产加载逻辑：按 coinType 聚合当前账户的币并填充下拉框
 function useAssetCombobox(
   apiFromRef: React.RefObject<ApiFormRef>,
-  assetsComboboxRef: React.RefObject<ApiComboboxRef<CoinStruct[]>>,
+  assetsComboboxRef: React.RefObject<ApiComboboxRef>,
 ) {
-  const client = useSuiClient();
-  const currentAccount = useCurrentAccount();
-
-  const getCoins = async () => {
-    const coins = await client.getAllCoins({ owner: currentAccount?.address });
-
-    return coins.data.reduce((acc, coin) => {
-      const coinType = coin.coinType;
-      if (!acc.has(coinType)) {
-        acc.set(coinType, []);
-      }
-      acc.get(coinType)?.push(coin);
-      return acc;
-    }, new Map<string, CoinStruct[]>());
-  };
+  const client = useCurrentClient({ dAppKit });
+  const owner = useCurrentAccount()?.address;
 
   useEffect(() => {
-    if (currentAccount && currentAccount?.address) {
-      apiFromRef.current?.setValue('to', currentAccount.address);
-      void getCoins().then((coinTypes) => {
-        const options = Array.from(coinTypes.keys()).map((key) => {
-          return {
-            label: key,
-            value: key,
-            extra: coinTypes.get(key),
-          };
-        });
-        assetsComboboxRef.current?.setOptions(options);
-      });
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [currentAccount]);
+    assetsComboboxRef.current?.setOptions([]);
+    if (!owner) return;
+
+    apiFromRef.current?.setValue('to', owner);
+    let active = true;
+    void (async () => {
+      const options: { label: string; value: string }[] = [];
+      let cursor: string | null = null;
+      do {
+        const page = await client.listBalances({ owner, cursor });
+        options.push(...page.balances.map(({ coinType }) => ({ label: coinType, value: coinType })));
+        cursor = page.cursor;
+      } while (cursor && active);
+      if (active) assetsComboboxRef.current?.setOptions(options);
+    })().catch(console.error);
+
+    return () => {
+      active = false;
+    };
+  }, [apiFromRef, assetsComboboxRef, client, owner]);
 }
 
 function SendFundsForm() {
-  const client = useSuiClient();
+  const client = useCurrentClient({ dAppKit });
   const currentAccount = useCurrentAccount();
-  const { mutateAsync: signAndExecuteTransaction } = useSignAndExecuteTransaction();
+  const { signAndExecuteTransaction } = useDAppKit(dAppKit);
 
   const apiFromRef = useRef<ApiFormRef>(null);
-  const assetsComboboxRef = useRef<ApiComboboxRef<CoinStruct[]>>(null);
+  const assetsComboboxRef = useRef<ApiComboboxRef>(null);
 
   useAssetCombobox(apiFromRef, assetsComboboxRef);
 
@@ -353,7 +286,6 @@ function SendFundsForm() {
 
     const res: unknown = await signAndExecuteTransaction({
       transaction: tx,
-      account: currentAccount,
     });
     apiFromRef.current?.setValue('result', JSON.stringify(res));
   };
@@ -388,12 +320,12 @@ function SendFundsForm() {
 }
 
 function RedeemFundsForm() {
-  const client = useSuiClient();
+  const client = useCurrentClient({ dAppKit });
   const currentAccount = useCurrentAccount();
-  const { mutateAsync: signAndExecuteTransaction } = useSignAndExecuteTransaction();
+  const { signAndExecuteTransaction } = useDAppKit(dAppKit);
 
   const apiFromRef = useRef<ApiFormRef>(null);
-  const assetsComboboxRef = useRef<ApiComboboxRef<CoinStruct[]>>(null);
+  const assetsComboboxRef = useRef<ApiComboboxRef>(null);
 
   useAssetCombobox(apiFromRef, assetsComboboxRef);
 
@@ -423,7 +355,6 @@ function RedeemFundsForm() {
 
     const res: unknown = await signAndExecuteTransaction({
       transaction: tx,
-      account: currentAccount,
     });
     apiFromRef.current?.setValue('result', JSON.stringify(res));
   };
@@ -462,12 +393,12 @@ function RedeemFundsForm() {
 // address balance can cover it; a token needs only step 1 (gas comes from a
 // separate SUI coin), so its coinBalance reaches 0 in one shot.
 function SweepAllToBalanceForm() {
-  const client = useSuiClient();
+  const client = useCurrentClient({ dAppKit });
   const currentAccount = useCurrentAccount();
-  const { mutateAsync: signAndExecuteTransaction } = useSignAndExecuteTransaction();
+  const { signAndExecuteTransaction } = useDAppKit(dAppKit);
 
   const apiFromRef = useRef<ApiFormRef>(null);
-  const assetsComboboxRef = useRef<ApiComboboxRef<CoinStruct[]>>(null);
+  const assetsComboboxRef = useRef<ApiComboboxRef>(null);
 
   useAssetCombobox(apiFromRef, assetsComboboxRef);
 
@@ -481,7 +412,7 @@ function SweepAllToBalanceForm() {
     const coinType = assetsComboboxRef.current?.getCurrentOption()?.value;
     const isNative = coinType === '0x2::sui::SUI';
 
-    const { data: coinObjs } = await client.getCoins({ owner: from, coinType });
+    const { objects: coinObjs } = await client.listCoins({ owner: from, coinType });
     if (!coinObjs.length) {
       apiFromRef.current?.setValue(
         'result',
@@ -522,11 +453,11 @@ function SweepAllToBalanceForm() {
       note = '已铺垫余额地址 (留 ~0.02 SUI 付 gas)，请再点一次清零。';
     } else {
       // Token, or SUI with address balance: sweep every coin in one shot.
-      const primary = tx.object(coinObjs[0].coinObjectId);
+      const primary = tx.object(coinObjs[0].objectId);
       if (coinObjs.length > 1) {
         tx.mergeCoins(
           primary,
-          coinObjs.slice(1).map((c) => tx.object(c.coinObjectId)),
+          coinObjs.slice(1).map((c) => tx.object(c.objectId)),
         );
       }
       tx.moveCall({
@@ -542,7 +473,6 @@ function SweepAllToBalanceForm() {
 
     const res: unknown = await signAndExecuteTransaction({
       transaction: tx,
-      account: currentAccount,
     });
     apiFromRef.current?.setValue('result', `${note}\n${JSON.stringify(res)}`);
   };
@@ -575,21 +505,16 @@ function SweepAllToBalanceForm() {
 }
 
 function Example() {
-  const client = useSuiClient();
+  const client = useCurrentClient({ dAppKit });
   const { setProvider } = useWallet();
 
-  const accounts = useAccounts();
-  const wallet = useConnectWallet();
-
   const currentAccount = useCurrentAccount();
-  const { currentWallet, connectionStatus, isConnected } = useCurrentWallet();
-
-  const { mutateAsync: connect } = useConnectWallet();
-  const { mutateAsync: signTransaction } = useSignTransaction();
-  const { mutateAsync: signAndExecuteTransaction } = useSignAndExecuteTransaction();
-  const { mutateAsync: signPersonalMessage } = useSignPersonalMessage();
+  const network = useCurrentNetwork({ dAppKit });
+  const chain = `sui:${network}` as const;
+  const { wallet, status: connectionStatus, isConnected } = useWalletConnection();
+  const currentWallet = wallet ? getWalletForHandle(wallet) : null;
+  const { signTransaction, signAndExecuteTransaction, signPersonalMessage } = useDAppKit(dAppKit);
   const { mutateAsync: signMessage } = useSignMessage();
-  const { mutateAsync: disconnect } = useDisconnectWallet();
 
   useEffect(() => {
     if (isConnected && currentAccount) {
@@ -638,7 +563,6 @@ function Example() {
           onExecute={async (request: string) => {
             const res = await signMessage({
               message: hexToBytes(request),
-              account: currentAccount,
             });
             return JSON.stringify(res);
           }}
@@ -665,7 +589,6 @@ function Example() {
           onExecute={async (request: string) => {
             const res = await signPersonalMessage({
               message: hexToBytes(request),
-              account: currentAccount,
             });
             return JSON.stringify(res);
           }}
@@ -681,6 +604,7 @@ function Example() {
             const publicKey = await verifyPersonalMessageSignature(
               Buffer.from(bytes, 'base64'),
               signature,
+              { client },
             );
 
             return (currentAccount.address === publicKey.toSuiAddress()).toString();
@@ -718,7 +642,6 @@ function Example() {
 
             const res: unknown = await signTransaction({
               transaction: tx,
-              account: currentAccount,
             });
             return JSON.stringify(res);
           }}
@@ -770,7 +693,6 @@ function Example() {
 
             const res: unknown = await signAndExecuteTransaction({
               transaction: tx,
-              account: currentAccount,
             });
             return JSON.stringify(res);
           }}
@@ -792,15 +714,17 @@ function Example() {
             } = JSON.parse(request);
 
             const signTransactionBlockFeature =
-              currentWallet?.features['sui:signTransactionBlock'];
+              (currentWallet?.features as Partial<SuiSignTransactionBlockFeature> | undefined)?.[
+                'sui:signTransactionBlock'
+              ];
             if (!currentAccount || !signTransactionBlockFeature) {
               throw new Error('signTransactionBlock is not available');
             }
 
             const res = await signTransactionBlockFeature.signTransactionBlock({
               transactionBlock: createDemoTransferTransaction({ from, to, amount }),
-              account: currentAccount,
-              chain: currentAccount.chains[0] ?? 'sui:mainnet',
+              account: getWalletAccountForUiWalletAccount(currentAccount),
+              chain,
             });
             return JSON.stringify(res);
           }}
@@ -809,6 +733,7 @@ function Example() {
             const publicKey = await verifyTransactionSignature(
               Buffer.from(transactionBlock, 'base64'),
               signature,
+              { client },
             );
 
             return (currentAccount.address === publicKey.toSuiAddress()).toString();
@@ -831,7 +756,9 @@ function Example() {
             } = JSON.parse(request);
 
             const signTransactionBlockFeature =
-              currentWallet?.features['sui:signTransactionBlock'];
+              (currentWallet?.features as Partial<SuiSignTransactionBlockFeature> | undefined)?.[
+                'sui:signTransactionBlock'
+              ];
             if (!currentAccount || !signTransactionBlockFeature) {
               throw new Error('signTransactionBlock is not available');
             }
@@ -840,8 +767,8 @@ function Example() {
               transactionBlock: forceSerializeFailure(
                 createDemoTransferTransaction({ from, to, amount }),
               ),
-              account: currentAccount,
-              chain: currentAccount.chains[0] ?? 'sui:mainnet',
+              account: getWalletAccountForUiWalletAccount(currentAccount),
+              chain,
             });
             return JSON.stringify(res);
           }}
@@ -850,6 +777,7 @@ function Example() {
             const publicKey = await verifyTransactionSignature(
               Buffer.from(transactionBlock, 'base64'),
               signature,
+              { client },
             );
 
             return (currentAccount.address === publicKey.toSuiAddress()).toString();
@@ -872,7 +800,9 @@ function Example() {
             } = JSON.parse(request);
 
             const signAndExecuteTransactionBlockFeature =
-              currentWallet?.features['sui:signAndExecuteTransactionBlock'];
+              (currentWallet?.features as Partial<SuiSignAndExecuteTransactionBlockFeature> | undefined)?.[
+                'sui:signAndExecuteTransactionBlock'
+              ];
             if (!currentAccount || !signAndExecuteTransactionBlockFeature) {
               throw new Error('signAndExecuteTransactionBlock is not available');
             }
@@ -880,8 +810,8 @@ function Example() {
             const res =
               await signAndExecuteTransactionBlockFeature.signAndExecuteTransactionBlock({
                 transactionBlock: createDemoTransferTransaction({ from, to, amount }),
-                account: currentAccount,
-                chain: currentAccount.chains[0] ?? 'sui:mainnet',
+                account: getWalletAccountForUiWalletAccount(currentAccount),
+                chain,
                 options: {
                   showEffects: true,
                 },
@@ -929,7 +859,6 @@ function Example() {
 
             const res: unknown = await signTransaction({
               transaction: tx,
-              account: currentAccount,
             });
             return JSON.stringify(res);
           }}
@@ -961,22 +890,19 @@ function Example() {
             },
           ]}
           onExecute={async (request: string) => {
-            const mainnet = new SuiClient({
-              url: getFullnodeUrl('mainnet'),
-              network: 'mainnet',
-            });
+            if (network !== 'mainnet') throw new Error('Switch to mainnet to sign this transaction');
+            const mainnet = client;
             const origBytes = Buffer.from(request, 'base64');
             // eslint-disable-next-line @typescript-eslint/no-explicit-any
             const parsed: any = bcs.TransactionData.parse(origBytes);
             const v1 = parsed.V1;
 
             const refreshRef = async (id: string) => {
-              const r = await mainnet.getObject({ id, options: {} });
-              if (!r.data) throw new Error(`object ${id} 已不存在`);
+              const { object } = await mainnet.getObject({ objectId: id });
               return {
-                objectId: r.data.objectId,
-                version: r.data.version,
-                digest: r.data.digest,
+                objectId: object.objectId,
+                version: object.version,
+                digest: object.digest,
               };
             };
 
@@ -987,14 +913,13 @@ function Example() {
             v1.gasData.payment = await Promise.all(
               v1.gasData.payment.map((gp: { objectId: string }) => refreshRef(gp.objectId)),
             );
-            v1.gasData.price = String(await mainnet.getReferenceGasPrice());
+            const { referenceGasPrice } = await mainnet.getReferenceGasPrice();
+            v1.gasData.price = referenceGasPrice;
             v1.gasData.budget = '10000000';
 
             const newBytes = bcs.TransactionData.serialize(parsed).toBytes();
             const res: unknown = await signTransaction({
               transaction: Transaction.from(newBytes),
-              account: currentAccount,
-              chain: 'sui:mainnet',
             });
             return JSON.stringify(res);
           }}
@@ -1006,6 +931,7 @@ function Example() {
             const publicKey = await verifyTransactionSignature(
               Buffer.from(bytes, 'base64'),
               signature,
+              { client },
             );
             return (currentAccount.address === publicKey.toSuiAddress()).toString();
           }}
@@ -1061,7 +987,6 @@ function Example() {
 
             const res: unknown = await signTransaction({
               transaction: tx,
-              account: currentAccount,
             });
             return JSON.stringify(res);
           }}
@@ -1070,19 +995,17 @@ function Example() {
             const publicKey = await verifyTransactionSignature(
               Buffer.from(transactionBlock, 'base64'),
               signature,
+              { client },
             );
 
             return (currentAccount.address === publicKey.toSuiAddress()).toString();
           }}
           onBroadcast={async (_request: string, result: string) => {
             const { transactionBlock, signature } = parseSignedSuiTransactionResult(result);
-            const res = await client.executeTransactionBlock({
-              transactionBlock,
-              signature,
-              options: {
-                showEffects: true,
-                showEvents: true,
-              },
+            const res = await client.executeTransaction({
+              transaction: Buffer.from(transactionBlock, 'base64'),
+              signatures: [signature],
+              include: { effects: true, events: true },
             });
             return JSON.stringify(res);
           }}
@@ -1103,7 +1026,7 @@ function Example() {
             const transfer = new Transaction();
             transfer.setSender(from);
 
-            const { data: coins } = await client.getCoins({
+            const { objects: coins } = await client.listCoins({
               owner: from,
               coinType: token,
             });
@@ -1112,7 +1035,7 @@ function Example() {
               throw new Error('No BUSD coins found');
             }
 
-            const [coin] = transfer.splitCoins(transfer.object(coins[0].coinObjectId), [amount]);
+            const [coin] = transfer.splitCoins(transfer.object(coins[0].objectId), [amount]);
             transfer.transferObjects([coin], to);
 
             const tx = await sponsorTransaction(
@@ -1126,7 +1049,6 @@ function Example() {
 
             const res = await signTransaction({
               transaction: tx,
-              account: currentAccount,
             });
             return JSON.stringify(res);
           }}
@@ -1162,7 +1084,7 @@ function Example() {
             const transfer = new Transaction();
             transfer.setSender(from);
 
-            const { data: coins } = await client.getCoins({
+            const { objects: coins } = await client.listCoins({
               owner: from,
               coinType: token,
             });
@@ -1171,7 +1093,7 @@ function Example() {
               throw new Error('No BUSD coins found');
             }
 
-            const [coin] = transfer.splitCoins(transfer.object(coins[0].coinObjectId), [amount]);
+            const [coin] = transfer.splitCoins(transfer.object(coins[0].objectId), [amount]);
             transfer.transferObjects([coin], to);
 
             const tx = await sponsorTransaction(
@@ -1185,7 +1107,6 @@ function Example() {
 
             const res = await signAndExecuteTransaction({
               transaction: tx,
-              account: currentAccount,
             });
 
             return JSON.stringify(res);
@@ -1210,30 +1131,20 @@ function Example() {
 
 const queryClient = new QueryClient();
 
-const { networkConfig } = createNetworkConfig({
-  testnet: { url: getFullnodeUrl('testnet'), network: 'testnet' },
-  mainnet: { url: getFullnodeUrl('mainnet'), network: 'mainnet' },
+const dAppKit = createDAppKit({
+  networks: ['mainnet', 'testnet'],
+  defaultNetwork: 'mainnet',
+  createClient: createSuiClient,
+  enableBurnerWallet: true,
 });
 
 export default function App() {
-  const [activeNetwork, setActiveNetwork] = useState<'mainnet' | 'testnet'>(
-    'mainnet',
-  );
-
   return (
     <QueryClientProvider client={queryClient}>
-      <SuiClientProvider
-        networks={networkConfig}
-        network={activeNetwork}
-        onNetworkChange={(network) => {
-          setActiveNetwork(network);
-        }}
-      >
-        <WalletProvider enableUnsafeBurner autoConnect>
-          <ConnectButton />
-          <Example />
-        </WalletProvider>
-      </SuiClientProvider>
+      <DAppKitProvider dAppKit={dAppKit}>
+        <ConnectButton />
+        <Example />
+      </DAppKitProvider>
     </QueryClientProvider>
   );
 }

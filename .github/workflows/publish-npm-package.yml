@@ -113,8 +113,8 @@ jobs:
 
   # Only a latest release built and published by this run gets a tag and a
   # GitHub release. Re-running it skips a release that already exists. An
-  # existing tag vX.Y.Z must point at the commit this run built:
-  # gh release create keeps an existing tag and ignores --target.
+  # existing tag vX.Y.Z must point at the commit this run built: GitHub keeps
+  # an existing tag and ignores target_commitish.
   github-release:
     needs: [build, publish]
     if: ${{ !cancelled() && needs.build.result == 'success' && needs.build.outputs.dist_tag == 'latest' && needs.publish.result == 'success' }}
@@ -156,9 +156,11 @@ jobs:
             exit 0
           fi
           # Creates the tag on the commit this run built, unless it exists there.
-          gh release create "$tag" -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
-            --title "Release $tag" --generate-notes --latest
-          echo "Created $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/tag/$tag" | tee -a "$GITHUB_STEP_SUMMARY"
+          # make_latest=legacy: GitHub picks Latest by date and version, so a
+          # re-run after a newer release does not move Latest back.
+          url=$(gh api -X POST "repos/$GITHUB_REPOSITORY/releases" -f tag_name="$tag" -f target_commitish="$GITHUB_SHA" \
+            -f name="Release $tag" -F generate_release_notes=true -f make_latest=legacy --jq .html_url)
+          echo "Created $url" | tee -a "$GITHUB_STEP_SUMMARY"
 
   # The example site, as after every release before. A failure here does not
   # undo or stop the release; re-run this job.

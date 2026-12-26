@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
-import { resolve } from "node:path";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
@@ -36,12 +38,40 @@ function release({ version, tag, run = branch, tags = {}, dryRun = true, approva
   return dryRun ? checked() : checked(checked().digest);
 }
 
-test("the public packages are the non-private packages of lerna.json", async () => {
+// Runs in every PR and in the release build: publish.mjs would publish
+// packages with different X.Y.Z versions to latest together.
+test("the public packages are the non-private packages of lerna.json, all at the version of packages/core", async () => {
   const root = resolve(fileURLToPath(import.meta.url), "../../..");
-  const names = (await config.workflows[workflow].packages(root)).map(({ name }) => name);
+  const packages = await config.workflows[workflow].packages(root);
+  const names = packages.map(({ name }) => name);
   assert.ok(names.includes("@onekeyfe/cross-inpage-provider-core"));
   assert.ok(names.includes("@onekeyfe/onekey-eth-provider"));
   for (const name of ["@onekeyfe/e2e", "@onekeyfe/cross-inpage-provider-example"]) assert.ok(!names.includes(name), name);
+  const { version } = JSON.parse(readFileSync(join(root, "packages/core/package.json"), "utf8"));
+  const others = packages.filter((item) => item.manifest.version !== version).map((item) => `${item.name}@${item.manifest.version}`);
+  assert.deepEqual(others, [], `every public package needs version ${version}, as packages/core; run yarn update-version`);
+});
+
+test("package discovery skips node_modules and dot directories, as lerna does", async () => {
+  const root = mkdtempSync(join(tmpdir(), "config-test-"));
+  try {
+    const write = (path, json) => {
+      mkdirSync(dirname(join(root, path)), { recursive: true });
+      writeFileSync(join(root, path), JSON.stringify(json));
+    };
+    write("lerna.json", { packages: ["packages/*", "packages/*/*"] });
+    write("packages/a/package.json", { name: "@onekeyfe/a", version: "1.0.0" });
+    write("packages/group/b/package.json", { name: "@onekeyfe/b", version: "1.0.0" });
+    write("packages/private/package.json", { name: "@onekeyfe/private", version: "1.0.0", private: true });
+    // next build writes .next/package.json without a name.
+    write("packages/a/.next/package.json", { type: "commonjs" });
+    write("packages/.hidden/package.json", { name: "@onekeyfe/hidden", version: "1.0.0" });
+    write("packages/a/node_modules/package.json", { name: "@onekeyfe/dependency", version: "1.0.0" });
+    const names = (await config.workflows[workflow].packages(root)).map(({ name }) => name);
+    assert.deepEqual(names, ["@onekeyfe/a", "@onekeyfe/b"]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test("X.Y.Z publishes to latest from master after another person approves; test versions to next from any branch", () => {

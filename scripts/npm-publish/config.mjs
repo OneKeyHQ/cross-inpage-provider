@@ -18,7 +18,11 @@ async function lernaPackages(root) {
       const next = [];
       for (const directory of directories) {
         for (const entry of await readdir(join(root, directory), { withFileTypes: true })) {
-          if (entry.isDirectory() && entry.name !== "node_modules") next.push(join(directory, entry.name));
+          // As lerna: no node_modules and no dot directories, such as the
+          // .next that next build writes into packages/example.
+          if (entry.isDirectory() && entry.name !== "node_modules" && !entry.name.startsWith(".")) {
+            next.push(join(directory, entry.name));
+          }
         }
       }
       directories = next;

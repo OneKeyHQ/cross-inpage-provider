@@ -8,7 +8,9 @@ The rules for publishing the `@onekeyfe` packages of this repository. To check a
 Every public package has the same version, read from `packages/core/package.json`. Change it with
 `yarn update-version <version>`, which also updates the exact pins between the packages. Every run
 publishes every public package, so every package needs the new version: one that npm already has
-from another commit is refused (rule 6), because its `gitHead` differs.
+from another commit is refused (rule 6), because its `gitHead` differs. A package at another
+version fails [`config.test.mjs`](../scripts/npm-publish/config.test.mjs), which runs in every PR
+and in the release build.
 
 | Version | dist-tag | Branch | Approval |
 | --- | --- | --- | --- |
@@ -100,11 +102,10 @@ version must not be `latest`.
   the release for a few minutes; its `deploy` job only publishes what `build` uploaded, and finds it
   for 7 days.
 - **`github-release` fails or is skipped**: re-run the job; it skips a release that exists on the
-  built commit. It refuses when the tag `vX.Y.Z` already points at another commit, because
-  `gh release create` would keep that tag and show code that nobody approved: ask an administrator
-  to check the tag against the commit in `gitHead` (`npm view
-  @onekeyfe/cross-inpage-provider-core@X.Y.Z gitHead`) before anything moves it. When the job was
-  skipped, create the release for that commit.
+  built commit. It refuses when the tag `vX.Y.Z` already points at another commit, because GitHub
+  would keep that tag and show code that nobody approved: ask an administrator to check the tag
+  against the commit in `gitHead` (`npm view @onekeyfe/cross-inpage-provider-core@X.Y.Z gitHead`)
+  before anything moves it. When the job was skipped, create the release for that commit.
 
 ## New packages
 

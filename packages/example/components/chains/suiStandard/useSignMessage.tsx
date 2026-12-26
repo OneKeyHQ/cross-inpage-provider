@@ -1,8 +1,10 @@
 // Copyright (c) Mysten Labs, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
-import { useCurrentAccount, useCurrentWallet } from '@mysten/dapp-kit';
+import { useCurrentAccount, useCurrentWallet } from '@mysten/dapp-kit-react';
+import { getWalletAccountForUiWalletAccount, getWalletForHandle } from '@wallet-standard/ui-registry';
 import type {
+  SuiSignMessageFeature,
   SuiSignPersonalMessageInput,
   SuiSignPersonalMessageOutput,
 } from '@mysten/wallet-standard';
@@ -31,31 +33,37 @@ export function useSignMessage({
   UseSignMessageError,
   UseSignMessageArgs
 > {
-  const { currentWallet } = useCurrentWallet();
+  const wallet = useCurrentWallet();
   const currentAccount = useCurrentAccount();
 
   return useMutation({
     mutationKey: ['wallet', 'sign-message'],
     mutationFn: async (signMessageArgs) => {
-      if (!currentWallet) {
+      if (!wallet) {
         throw new Error('No wallet is connected.');
       }
 
-      const signerAccount = signMessageArgs.account ?? currentAccount;
+      const { account, message } = signMessageArgs;
+      const signerAccount =
+        account ?? (currentAccount && getWalletAccountForUiWalletAccount(currentAccount));
       if (!signerAccount) {
         throw new Error('No wallet account is selected to sign the personal message with.');
       }
 
+      if (!message) {
+        throw new Error('No message was provided.');
+      }
+
       // TODO: Remove this once we officially discontinue sui:signMessage in the wallet standard
-      const signMessageFeature = currentWallet.features['sui:signMessage'];
+      const features = getWalletForHandle(wallet).features as Partial<SuiSignMessageFeature>;
+      const signMessageFeature = features['sui:signMessage'];
       if (signMessageFeature) {
         console.warn(
           "This wallet doesn't support the `signPersonalMessage` feature... falling back to `signMessage`.",
         );
 
-        // @ts-expect-error
         const { messageBytes, signature } = await signMessageFeature.signMessage({
-          ...signMessageArgs,
+          message,
           account: signerAccount,
         });
         return { bytes: messageBytes, signature };

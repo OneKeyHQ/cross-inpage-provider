@@ -42,10 +42,11 @@ and click **Run workflow**. Leave both inputs empty: they are filled in automati
    environment `npm-publish`. Read the changes before approving.
 4. `publish` on `master` (environment `npm`) downloads the tarballs, checks them, publishes them and
    checks npm afterwards. Publish jobs of the whole repository run one at a time.
-5. After a successful publish, `deploy-example` deploys the example site as before. For `latest`,
-   `github-release` creates the tag `vX.Y.Z` on the built commit and a GitHub release with
-   generated notes; a tag `vX.Y.Z` on another commit is refused. They are separate jobs: a failure
-   in one does not undo the release.
+5. After a successful publish, `deploy-example` deploys the example site as before: one job builds
+   it with read access only, another pushes it to GitHub Pages. For `latest`, `github-release`
+   creates the tag `vX.Y.Z` on the built commit and a GitHub release with generated notes; a tag
+   `vX.Y.Z` on another commit is refused. They are separate jobs: a failure in one does not undo
+   the release.
 
 Publishing uses npm Trusted Publishing; the repository holds no npm token. npm trusts one identity
 for each package: this repository, `publish-npm-package.yml` and environment `npm`, allowed only to
@@ -94,9 +95,10 @@ version must not be `latest`.
   starter.
 - **Refused by rule 6 or 7**: npm already has this version from another build, or a higher
   `latest`. Bump the version, for example to `2.2.81-alpha.1` or `2.2.82`, and start a new run.
-- **`deploy-example` fails**: the packages are on npm. Re-run the job. It retries the install for 15
-  minutes, because npm's CDN can serve the list of versions from before the release for a few
-  minutes.
+- **`deploy-example` fails**: the packages are on npm. Click **Re-run failed jobs**. Its `build` job
+  retries the install for 15 minutes, because npm's CDN can serve the list of versions from before
+  the release for a few minutes; its `deploy` job only publishes what `build` uploaded, and finds it
+  for 7 days.
 - **`github-release` fails or is skipped**: re-run the job; it skips a release that exists on the
   built commit. It refuses when the tag `vX.Y.Z` already points at another commit, because
   `gh release create` would keep that tag and show code that nobody approved: ask an administrator

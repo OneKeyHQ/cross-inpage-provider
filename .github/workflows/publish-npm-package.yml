@@ -112,7 +112,9 @@ jobs:
       dist_tag_input: dist_tag
 
   # Only a latest release built and published by this run gets a tag and a
-  # GitHub release. Re-running it skips a release that already exists.
+  # GitHub release. Re-running it skips a release that already exists. An
+  # existing tag vX.Y.Z must point at the commit this run built:
+  # gh release create keeps an existing tag and ignores --target.
   github-release:
     needs: [build, publish]
     if: ${{ !cancelled() && needs.build.result == 'success' && needs.build.outputs.dist_tag == 'latest' && needs.publish.result == 'success' }}
@@ -126,11 +128,34 @@ jobs:
           VERSION: ${{ needs.build.outputs.version }}
         run: |
           tag="v$VERSION"
+          # Only refs/tags/: a branch may have the same name. The ^{} line is
+          # the commit of an annotated tag. Exit code 2: no such tag; any
+          # other failure stops the job instead of looking like a missing tag.
+          status=0
+          refs=$(git ls-remote --exit-code "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" "refs/tags/$tag" "refs/tags/$tag^{}") || status=$?
+          if [ "$status" -ne 0 ] && [ "$status" -ne 2 ]; then
+            echo "::error::Could not read the tag $tag (git ls-remote exit $status); re-run this job"
+            exit 1
+          fi
+          commit=$(awk -v ref="refs/tags/$tag^{}" '$2 == ref { print $1 }' <<< "$refs")
+          if [ -z "$commit" ]; then
+            commit=$(awk -v ref="refs/tags/$tag" '$2 == ref { print $1 }' <<< "$refs")
+          fi
+          if [ -n "$commit" ] && [ "$commit" != "$GITHUB_SHA" ]; then
+            message="Tag $tag points at $commit, not at $GITHUB_SHA, which this run built and published; no GitHub release was created. See docs/npm-release.md (When something fails)."
+            echo "$message" >> "$GITHUB_STEP_SUMMARY"
+            echo "::error::$message"
+            exit 1
+          fi
           if gh release view "$tag" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            echo "Release $tag already exists" | tee -a "$GITHUB_STEP_SUMMARY"
+            if [ -z "$commit" ]; then
+              echo "::error::Release $tag exists, but its tag does not; check the release"
+              exit 1
+            fi
+            echo "Release $tag already exists on $GITHUB_SHA" | tee -a "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
-          # Creates the tag on the commit this run built, unless it exists.
+          # Creates the tag on the commit this run built, unless it exists there.
           gh release create "$tag" -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
             --title "Release $tag" --generate-notes --latest
           echo "Created $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/tag/$tag" | tee -a "$GITHUB_STEP_SUMMARY"

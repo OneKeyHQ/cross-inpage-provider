@@ -42,9 +42,10 @@ and click **Run workflow**. Leave both inputs empty: they are filled in automati
    environment `npm-publish`. Read the changes before approving.
 4. `publish` on `master` (environment `npm`) downloads the tarballs, checks them, publishes them and
    checks npm afterwards. Publish jobs of the whole repository run one at a time.
-5. After a successful publish, `deploy-example` deploys the example site as before, and for `latest`
+5. After a successful publish, `deploy-example` deploys the example site as before. For `latest`,
    `github-release` creates the tag `vX.Y.Z` on the built commit and a GitHub release with
-   generated notes. They are separate jobs: a failure in one does not undo the release.
+   generated notes; a tag `vX.Y.Z` on another commit is refused. They are separate jobs: a failure
+   in one does not undo the release.
 
 Publishing uses npm Trusted Publishing; the repository holds no npm token. npm trusts one identity
 for each package: this repository, `publish-npm-package.yml` and environment `npm`, allowed only to
@@ -96,9 +97,12 @@ version must not be `latest`.
 - **`deploy-example` fails**: the packages are on npm. Re-run the job. It retries the install for 15
   minutes, because npm's CDN can serve the list of versions from before the release for a few
   minutes.
-- **`github-release` fails or is skipped**: re-run the job; it skips a release that exists. If
-  `master` has moved on, create the release for the commit in `gitHead` (`npm view
-  @onekeyfe/cross-inpage-provider-core@X.Y.Z gitHead`).
+- **`github-release` fails or is skipped**: re-run the job; it skips a release that exists on the
+  built commit. It refuses when the tag `vX.Y.Z` already points at another commit, because
+  `gh release create` would keep that tag and show code that nobody approved: ask an administrator
+  to check the tag against the commit in `gitHead` (`npm view
+  @onekeyfe/cross-inpage-provider-core@X.Y.Z gitHead`) before anything moves it. When the job was
+  skipped, create the release for that commit.
 
 ## New packages
 

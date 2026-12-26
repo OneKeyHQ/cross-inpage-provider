@@ -5,7 +5,9 @@ packages/*/dist/
 .env.local
 /inpage-provider-legacy/
 .idea/
-.claude/
+.claude/*
+!.claude/skills/
+.tmp/
 yarn-error.log
 .DS_Store
 .watchman-*

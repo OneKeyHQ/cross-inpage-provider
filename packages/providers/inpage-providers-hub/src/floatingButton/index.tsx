@@ -249,10 +249,12 @@ function IconButton({
               width: '18px',
               display: 'flex',
               alignItems: 'center',
+              justifyContent: side === 'left' ? 'flex-end' : 'flex-start',
               background: '#fff',
               borderRadius: '6px',
               bottom: '2px',
-              left: '24px',
+              // Only one end of the row is inside the window, at the left edge it is the right one.
+              [side === 'left' ? 'right' : 'left']: '24px',
             }}
           >
             {SECURITY_INFO[riskLevel].icon}
@@ -739,6 +741,8 @@ function App() {
       ref={containerRef}
       style={{
         position: 'fixed',
+        // On a page that reads from right to left the logo would be at the end outside the window.
+        direction: 'ltr',
         zIndex: 999_999,
         top: bottomNumber > 50 ? `${100 - bottomNumber}%` : 'auto',
         bottom: bottomNumber > 50 ? 'auto' : bottom,
@@ -794,7 +798,19 @@ function App() {
   );
 }
 
+// The body can start later than this script, for example behind a slow script in the head.
+// The document changes its state when all of it is parsed, so the icon goes to the end of the body.
+const waitForBody = () =>
+  new Promise<void>((resolve) => {
+    if (document.body) {
+      resolve();
+      return;
+    }
+    document.addEventListener('readystatechange', () => resolve(), { once: true });
+  });
+
 async function injectIcon() {
+  await waitForBody();
   const { isShow, i18n: i18nResponse, settings } = await (
     window.$onekey as {
       $private: {

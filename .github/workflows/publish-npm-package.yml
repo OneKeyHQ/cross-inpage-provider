@@ -1,141 +1,150 @@
 name: publish-npm-packages
 
+# Builds and packs every public package, then publishes through npm-publish.yml
+# with npm Trusted Publishing. X.Y.Z publishes to latest, only from master and
+# after someone other than the person who started the run approves in
+# environment npm-publish. A test version, X.Y.Z-<prerelease that starts with a
+# letter>, publishes to next from any branch without approval: a run on another
+# branch relays its tarballs to master, which publishes them. Then the example
+# site is deployed and, for latest, the tag and GitHub release are created.
+# See docs/npm-release.md.
 on:
   workflow_dispatch:
+    inputs:
+      dist_tag:
+        description: 'Filled in automatically. Leave empty.'
+        required: false
+        default: ''
+        type: string
+      source_run_id:
+        description: 'Filled in automatically. Leave empty.'
+        required: false
+        default: ''
+        type: string
+
+permissions: {}
 
 jobs:
-  publish-packages:
-    runs-on: ubuntu-latest
-    env:
-      TEST_ENDPOINT: dapp-example.onekeytest.com
+  build:
+    if: ${{ !inputs.source_run_id }}
+    runs-on: ubuntu-24.04
+    name: Build and pack
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.release.outputs.version }}
+      dist_tag: ${{ steps.release.outputs.dist_tag }}
     steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
-          node-version: 24
-          registry-url: 'https://registry.npmjs.org'
-          cache: 'yarn'
+          persist-credentials: false
 
-      - name: auto getting release version 
-        id: release_version
+      # No caches: release tarballs come from a clean install.
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+
+      # X.Y.Z publishes to latest from the default branch, test versions to next
+      # from any branch. scripts/npm-publish/publish.mjs checks the same again.
+      - name: Check the version and branch
+        id: release
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          DIST_TAG_INPUT: ${{ inputs.dist_tag }}
         run: |
-          VERSION=$(node -p "require('./packages/core/package.json').version")
-          if [ -z "$VERSION" ]; then
-            echo "can't read version" >&2
+          if [ -n "$DIST_TAG_INPUT" ]; then
+            echo "::error::Leave dist_tag empty: only the run that publishes a relayed test version uses it"
             exit 1
           fi
-          echo "version：$VERSION"
-          echo "version=$VERSION" >> $GITHUB_OUTPUT
-          echo "VERSION=$VERSION" >> $GITHUB_ENV
-
-      - name: Install Packages
-        # global env make ci `yarn && yarn bootstrap` not correctly
-
-        # fix src/classes.ts(2,27): error TS2307: Cannot find module 'fast-safe-stringify'
-        # exec `yarn bootstrap` twice
-        run: |
-          yarn
-          yarn bootstrap
-          yarn bootstrap
-          NODE_ENV=production yarn build
-          yarn test
-          yarn lint
-          cd packages/injected && yarn lint:dist && cd - 
-
-      - name: Publish
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-        # TODO check published packages injected is minified
-        run: |
-          git reset --hard
-          NODE_ENV=production yarn publish-packages -y --no-verify-access
-
-      - name: Sleep for 90 seconds
-        uses: jakejarvis/wait-action@master
-        with:
-          time: '90s'
-
-      - name: Write Example .env
-        run: |
-          # Next.js environment variables
-          echo "NEXT_PUBLIC_WALLET_CONNECT_PROJECT_ID=${{ secrets.WALLET_CONNECT_PROJECT_ID }}" > ./packages/example/.env
-          echo "NEXT_PUBLIC_BLOCKFROST_CARDANO_PROJECT_ID=${{ secrets.BLOCKFROST_CARDANO_PROJECT_ID }}" >> ./packages/example/.env
-          echo "NEXT_PUBLIC_OKLINK_API_KEY=${{ secrets.OKLINK_API_KEY }}" >> ./packages/example/.env
-
-      - name: Build Example Web
-        run: |
-          yarn clean-workspace
-          yarn example-build
-          cp ./packages/example/out/index.html ./packages/example/out/404.html
-
-      - name: Deploy Github Pages
-        uses: peaceiris/actions-gh-pages@v4
-        with:
-          github_token: ${{ secrets.GITHUB_TOKEN }}
-          publish_dir: ./packages/example/out
-          cname: ${{ env.TEST_ENDPOINT }}
-          force_orphan: true
-
-      - name: Check if stable release
-        id: check_stable
-        run: |
-          VERSION="${VERSION}"
-          LOWER_VERSION=$(echo "$VERSION" | tr '[:upper:]' '[:lower:]')
-          if [[ "$LOWER_VERSION" =~ alpha|beta|rc|canary|dev|next|apache ]]; then
-            echo "is_stable=false" >> $GITHUB_OUTPUT
-            echo "Skipping release: $VERSION is a pre-release version"
+          VERSION=$(node -p "require('./packages/core/package.json').version")
+          release='(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)'
+          if [[ "$VERSION" =~ ^$release$ ]]; then
+            if [ "$GITHUB_REF" != "refs/heads/$DEFAULT_BRANCH" ]; then
+              echo "::error::Publish $VERSION from $DEFAULT_BRANCH, not $GITHUB_REF; test versions look like $VERSION-alpha.0"
+              exit 1
+            fi
+            DIST_TAG=latest
+          elif [[ "$VERSION" =~ ^$release-[a-zA-Z][0-9A-Za-z-]*(\.[0-9A-Za-z-]+)*$ ]]; then
+            DIST_TAG=next
           else
-            echo "is_stable=true" >> $GITHUB_OUTPUT
-            echo "Creating release for stable version: $VERSION"
+            printf '::error::Invalid version in packages/core/package.json: %q; use X.Y.Z or X.Y.Z-alpha.N\n' "$VERSION"
+            exit 1
           fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "dist_tag=$DIST_TAG" >> "$GITHUB_OUTPUT"
+          echo "Publishing $VERSION with the $DIST_TAG tag from $GITHUB_REF, commit $GITHUB_SHA" | tee -a "$GITHUB_STEP_SUMMARY"
 
-      - name: Get previous tag
-        if: steps.check_stable.outputs.is_stable == 'true'
-        id: previoustag
+      - name: Test the publishing scripts
+        run: node --test scripts/npm-publish/*.test.mjs
+
+      # One lerna bootstrap sometimes leaves a package without its dependencies
+      # (packages/errors without fast-safe-stringify, then TS2307 in the build);
+      # the second one installs only what is missing.
+      - name: Install dependencies
         run: |
-          PREV_TAG=$(git describe --tags --abbrev=0 --match "v*" 2>/dev/null || echo "")
-          echo "tag=$PREV_TAG" >> $GITHUB_OUTPUT
+          yarn install --frozen-lockfile
+          node_modules/.bin/lerna bootstrap -- --frozen-lockfile
+          node_modules/.bin/lerna bootstrap -- --frozen-lockfile
 
-      - name: Generate Release Notes
-        if: steps.check_stable.outputs.is_stable == 'true'
-        id: release_notes
-        run: |
-          VERSION="v${{ env.VERSION }}"
-          PREV_TAG="${{ steps.previoustag.outputs.tag }}"
+      - name: Build, test, lint and pack
+        run: node scripts/build-npm-tarballs.mjs "$RUNNER_TEMP/npm-tarballs"
 
-          echo "## What's Changed" > release_notes.md
-          echo "" >> release_notes.md
-
-          if [ -n "$PREV_TAG" ]; then
-            echo "### Commits since $PREV_TAG" >> release_notes.md
-            git log ${PREV_TAG}..HEAD --pretty=format:"- %s (%h)" >> release_notes.md
-          else
-            echo "### Recent Commits" >> release_notes.md
-            git log -20 --pretty=format:"- %s (%h)" >> release_notes.md
-          fi
-
-          echo "" >> release_notes.md
-          echo "" >> release_notes.md
-          echo "**Full Changelog**: https://github.com/${{ github.repository }}/compare/${PREV_TAG}...${VERSION}" >> release_notes.md
-
-      - name: Create Git Tag
-        if: steps.check_stable.outputs.is_stable == 'true'
-        run: |
-          VERSION="v${{ env.VERSION }}"
-          git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-          git tag -a $VERSION -m "Release $VERSION"
-          git push origin $VERSION
-
-      - name: Create GitHub Release
-        if: steps.check_stable.outputs.is_stable == 'true'
-        uses: softprops/action-gh-release@v1
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          tag_name: v${{ env.VERSION }}
-          name: Release v${{ env.VERSION }}
-          body_path: release_notes.md
-          draft: false
-          prerelease: false
+          name: npm-tarballs
+          path: ${{ runner.temp }}/npm-tarballs/*.tgz
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    if: ${{ !cancelled() && (needs.build.result == 'success' || (needs.build.result == 'skipped' && inputs.source_run_id)) }}
+    permissions:
+      contents: read
+      actions: write
+      id-token: write
+    uses: ./.github/workflows/npm-publish.yml
+    with:
+      dist_tag: ${{ needs.build.outputs.dist_tag || inputs.dist_tag }}
+      source_run_id: ${{ inputs.source_run_id || '' }}
+      approval_environment: npm-publish
+      approval_tags: latest
+      dist_tag_input: dist_tag
+
+  # Only a latest release built and published by this run gets a tag and a
+  # GitHub release. Re-running it skips a release that already exists.
+  github-release:
+    needs: [build, publish]
+    if: ${{ !cancelled() && needs.build.result == 'success' && needs.build.outputs.dist_tag == 'latest' && needs.publish.result == 'success' }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Create the tag and GitHub release
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          tag="v$VERSION"
+          if gh release view "$tag" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Release $tag already exists" | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          # Creates the tag on the commit this run built, unless it exists.
+          gh release create "$tag" -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "Release $tag" --generate-notes --latest
+          echo "Created $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/tag/$tag" | tee -a "$GITHUB_STEP_SUMMARY"
+
+  # The example site, as after every release before. A failure here does not
+  # undo or stop the release; re-run this job.
+  deploy-example:
+    needs: [build, publish]
+    if: ${{ !cancelled() && needs.build.result == 'success' && needs.publish.result == 'success' }}
+    permissions:
+      contents: write
+    uses: ./.github/workflows/deploy-dapp-example-web.yml
+    secrets:
+      WALLET_CONNECT_PROJECT_ID: ${{ secrets.WALLET_CONNECT_PROJECT_ID }}
+      BLOCKFROST_CARDANO_PROJECT_ID: ${{ secrets.BLOCKFROST_CARDANO_PROJECT_ID }}
+      # The release always used OKLINK_API_KEY; pushes use EXAMPLE_OKLINK_API_KEY.
+      EXAMPLE_OKLINK_API_KEY: ${{ secrets.OKLINK_API_KEY }}

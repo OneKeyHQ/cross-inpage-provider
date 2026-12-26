@@ -1,13 +1,26 @@
 name: deploy-dapp-example-web
 
+# Builds the example dApp with the @onekeyfe versions it pins, installed from
+# npm, and deploys it to GitHub Pages. publish-npm-packages calls it after
+# every release.
 on:
   workflow_dispatch:
   push:
     branches: [main,master]
+  workflow_call:
+    secrets:
+      WALLET_CONNECT_PROJECT_ID:
+        required: false
+      BLOCKFROST_CARDANO_PROJECT_ID:
+        required: false
+      EXAMPLE_OKLINK_API_KEY:
+        required: false
 
 jobs:
   deploy:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     env:
       TEST_ENDPOINT: dapp-example.onekeytest.com
     steps:
@@ -17,29 +30,58 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: 24
-          registry-url: 'https://registry.npmjs.org'
           cache: 'yarn'
 
+      # A version bump can merge before its release; publish-npm-packages
+      # deploys the site once it has published. ?write=true skips npm's CDN.
+      - name: Check that the pinned version is released
+        id: pinned
+        run: |
+          VERSION=$(node -p "require('./packages/example/package.json').dependencies['@onekeyfe/cross-inpage-provider-core']")
+          released=$(node -e '
+            fetch("https://registry.npmjs.org/@onekeyfe%2fcross-inpage-provider-core?write=true")
+              .then((response) => (response.ok ? response.json() : Promise.reject(new Error("npm returned HTTP " + response.status))))
+              .then((document) => console.log(Boolean(document.versions[process.argv[1]])))' "$VERSION")
+          echo "released=$released" >> "$GITHUB_OUTPUT"
+          if [ "$released" != true ]; then
+            echo "Not deployed: npm has no @onekeyfe/cross-inpage-provider-core@$VERSION yet; publish-npm-packages deploys the site after it publishes" | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
+
       - name: Write Example .env
+        if: steps.pinned.outputs.released == 'true'
+        env:
+          WALLET_CONNECT_PROJECT_ID: ${{ secrets.WALLET_CONNECT_PROJECT_ID }}
+          BLOCKFROST_CARDANO_PROJECT_ID: ${{ secrets.BLOCKFROST_CARDANO_PROJECT_ID }}
+          OKLINK_API_KEY: ${{ secrets.EXAMPLE_OKLINK_API_KEY }}
         run: |
           # Next.js environment variables
-          echo "NEXT_PUBLIC_WALLET_CONNECT_PROJECT_ID=${{ secrets.WALLET_CONNECT_PROJECT_ID }}" > ./packages/example/.env
-          echo "NEXT_PUBLIC_BLOCKFROST_CARDANO_PROJECT_ID=${{ secrets.BLOCKFROST_CARDANO_PROJECT_ID }}" >> ./packages/example/.env
-          echo "NEXT_PUBLIC_OKLINK_API_KEY=${{ secrets.EXAMPLE_OKLINK_API_KEY }}" >> ./packages/example/.env
+          echo "NEXT_PUBLIC_WALLET_CONNECT_PROJECT_ID=$WALLET_CONNECT_PROJECT_ID" > ./packages/example/.env
+          echo "NEXT_PUBLIC_BLOCKFROST_CARDANO_PROJECT_ID=$BLOCKFROST_CARDANO_PROJECT_ID" >> ./packages/example/.env
+          echo "NEXT_PUBLIC_OKLINK_API_KEY=$OKLINK_API_KEY" >> ./packages/example/.env
 
-      - name: Install Dependency
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      # npm's CDN serves package documents up to 5 minutes old (max-age=300), so
+      # right after a release yarn may not find the new version yet. Retry for
+      # 15 minutes.
+      - name: Install the example
+        if: steps.pinned.outputs.released == 'true'
+        working-directory: packages/example
         run: |
-          echo 'skipped yarn install at workspace root'
+          for attempt in 1 2 3 4 5 6 7 8 9 10; do
+            yarn --registry 'https://registry.npmjs.org' && exit 0
+            echo "Install attempt $attempt failed; retrying in 90 seconds"
+            sleep 90
+          done
+          exit 1
 
       - name: Build Target
+        if: steps.pinned.outputs.released == 'true'
         run: |
-          yarn example-build
+          yarn --cwd packages/example build
           cp ./packages/example/out/index.html ./packages/example/out/404.html
 
       - name: Deploy Github Pages
-        uses: peaceiris/actions-gh-pages@v4
+        if: steps.pinned.outputs.released == 'true'
+        uses: peaceiris/actions-gh-pages@84c30a85c19949d7eee79c4ff27748b70285e453 # v4.1.0
         with:
           github_token: ${{ secrets.GITHUB_TOKEN }}
           publish_dir: ./packages/example/out

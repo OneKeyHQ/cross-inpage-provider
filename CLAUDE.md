@@ -48,8 +48,8 @@ yarn build
 # Update all package versions
 yarn update-version 1.0.1
 
-# Publish to npm
-yarn publish-packages
+# Publish to npm: Run workflow on publish-npm-packages in GitHub Actions
+# (docs/npm-release.md); there is no local publish command
 
 # Run example dApp
 yarn example
@@ -116,6 +116,10 @@ Use Web3-compatible error objects. The system has built-in timeout management (1
 ## E2E Testing
 
 E2E tests use Playwright and are located in `packages/e2e/`. Tests include dApp integration scenarios and connect button functionality across different blockchain networks. Reports and screenshots are saved to `packages/e2e/playwright-report/` and `packages/e2e/test-results/`.
+
+## npm Releases
+
+[docs/npm-release.md](docs/npm-release.md) has the publishing rules and what to do when a release fails. When a change touches a public package, a `package.json`, `lerna.json` or the npm publishing flow (`scripts/npm-publish/`, `scripts/build-npm-tarballs.mjs`, the publishing workflows), follow the `/verify` skill in [.claude/skills/verify/SKILL.md](.claude/skills/verify/SKILL.md) before handing off.
 
 ## Important Notes
 

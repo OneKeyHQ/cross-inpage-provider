@@ -25,12 +25,20 @@ jobs:
           node-version: ${{ matrix.node_version }}
           cache: 'yarn'
 
-      # fix src/classes.ts(2,27): error TS2307: Cannot find module 'fast-safe-stringify'
-      # exec `yarn bootstrap` twice
-      - run: yarn
-      - run: yarn bootstrap
-      - run: yarn bootstrap
+      # Frozen, as in publish-npm-package; yarn bootstrap would swallow the "--"
+      # that passes --frozen-lockfile to the yarn of each package. Bootstrap
+      # twice: one run sometimes leaves packages/errors without
+      # fast-safe-stringify (src/classes.ts: Cannot find module).
+      - run: yarn install --frozen-lockfile
+      - run: node_modules/.bin/lerna bootstrap -- --frozen-lockfile
+      - run: node_modules/.bin/lerna bootstrap -- --frozen-lockfile
       - run: NODE_ENV=production yarn build
       - run: yarn test
       - run: yarn lint
       - run: cd packages/injected && yarn lint:dist && cd -
+      # PR authors cannot change GitHub settings or npm history, so PRs check
+      # only the repository files; npm-publish-check checks the rest daily.
+      - name: Check npm publishing files
+        run: |
+          node --test scripts/npm-publish/*.test.mjs
+          node scripts/npm-publish/check.mjs --files-only

@@ -44,9 +44,7 @@ yarn update-version 1.0.1
 
 # Publish to npmjs.com
 
-```bash
-yarn publish-packages
-```
+Run the `publish-npm-packages` workflow in GitHub Actions. See [docs/npm-release.md](docs/npm-release.md).
 
 # E2E Test
 

@@ -5,10 +5,8 @@ type ISide = 'left' | 'right';
 const widgetId = 'onekey-floating-widget';
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const getIcon = () => document.getElementById(widgetId);
-const getBadge = () =>
-  Array.from(getIcon()?.querySelectorAll('div') ?? []).find(
-    ({ style }) => style.width === '18px' && style.height === '18px',
-  );
+const getLogo = () => getIcon()?.querySelector<HTMLImageElement>('img[alt="OneKey Logo"]');
+const getBadge = () => getIcon()?.querySelector<HTMLDivElement>('img[alt="OneKey Logo"] + div');
 
 async function waitFor<T>(find: () => T | null | undefined): Promise<T> {
   for (let i = 0; i < 100; i += 1) {
@@ -56,30 +54,6 @@ async function startIcon({
   return { request, switchIcon };
 }
 
-// jsdom has no layout, so this adds up the styles. The box of the icon is wider than the
-// part of it that is inside the window, and only that part can be seen.
-function getMarkInWindow(side: ISide) {
-  const box = getIcon()?.style;
-  const badge = getBadge()?.style;
-  if (!box || !badge) {
-    throw new Error('The icon has no badge');
-  }
-  const boxWidth = parseFloat(box.width);
-  const moved = parseFloat(/translateX\((-?[\d.]+)px\)/.exec(box.transform)?.[1] ?? '');
-  const badgeWidth = parseFloat(badge.width);
-  const markWidth = 16;
-  const badgeLeft = badge.left
-    ? parseFloat(badge.left)
-    : boxWidth - parseFloat(badge.right) - badgeWidth;
-  const markLeft =
-    badge.justifyContent === 'flex-end' ? badgeLeft + badgeWidth - markWidth : badgeLeft;
-  const visible = boxWidth - Math.abs(moved);
-  return {
-    visible,
-    fromWindowEdge: side === 'left' ? markLeft + moved : visible - markLeft - markWidth,
-  };
-}
-
 describe('floating button', () => {
   beforeEach(() => {
     document.documentElement.removeAttribute('dir');
@@ -91,9 +65,26 @@ describe('floating button', () => {
       'shows the badge for the level "%s" inside the window',
       async (level) => {
         await startIcon({ level, side });
-        await waitFor(getBadge);
+        const badge = await waitFor(getBadge);
+        const frame = badge.parentElement;
+        const box = getIcon()?.style;
 
-        expect(getMarkInWindow(side)).toEqual({ visible: 40, fromWindowEdge: 0 });
+        // jsdom has no layout. Check the visible end of the translated row and
+        // the containing block used by the badge, including its outer edge.
+        expect(box?.width).toBe('256px');
+        expect(box?.transform).toBe(side === 'left' ? 'translateX(-216px)' : 'translateX(216px)');
+        expect(frame?.parentElement?.style.flexDirection).toBe(
+          side === 'left' ? 'row-reverse' : 'row',
+        );
+        expect(frame?.style.position).toBe('relative');
+        expect(frame?.style.width).toBe('40px');
+        expect(frame?.style.height).toBe('40px');
+        expect(badge.style.position).toBe('absolute');
+        expect(badge.style[side]).toBe('2px');
+        expect(badge.style.bottom).toBe('2px');
+        expect(badge.querySelector('svg')?.style.width).toBe('16px');
+        expect(getLogo()?.style.width).toBe('26px');
+        expect(getLogo()?.style[side]).toBe('2px');
       },
     );
 
@@ -105,7 +96,9 @@ describe('floating button', () => {
       await wait(50);
 
       expect(getIcon()).not.toBeNull();
-      expect(getBadge()).toBeUndefined();
+      expect(getLogo()?.style.width).toBe('24px');
+      expect(getLogo()?.style[side]).toBe('');
+      expect(getBadge()).toBeNull();
     });
   });
 

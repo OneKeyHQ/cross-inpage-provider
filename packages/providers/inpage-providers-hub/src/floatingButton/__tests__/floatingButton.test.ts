@@ -102,6 +102,46 @@ describe('floating button', () => {
     });
   });
 
+  it.each([
+    { level: EHostSecurityLevel.High, color: '#DA333B' },
+    { level: EHostSecurityLevel.Medium, color: '#BE6900' },
+    { level: EHostSecurityLevel.Security, color: '#006B3B' },
+  ])('keeps the $level icon legible under page-wide SVG rules', async ({ level, color }) => {
+    const style = document.createElement('style');
+    style.textContent = `
+      svg circle { fill: currentColor; stroke: currentColor; }
+      svg path { fill: currentColor; stroke: none; stroke-width: 0; }
+    `;
+    document.head.appendChild(style);
+
+    const checkIcon = (icon: SVGSVGElement) => {
+      const path = getComputedStyle(icon.querySelectorAll('path')[0]);
+      if (level === EHostSecurityLevel.Security) {
+        expect(path.fill).toBe(color);
+        expect(path.stroke).toBe('none');
+        return;
+      }
+      const [background, dot] = icon.querySelectorAll('circle');
+      expect(getComputedStyle(background).fill).toBe(color);
+      expect(getComputedStyle(background).stroke).toBe('none');
+      expect(getComputedStyle(dot).fill).toBe('#fff');
+      expect(getComputedStyle(dot).stroke).toBe('none');
+      expect(path.fill).toBe('none');
+      expect(path.stroke).toBe('#fff');
+      expect(parseFloat(path.strokeWidth)).toBe(2);
+    };
+
+    try {
+      await startIcon({ level });
+      const badge = await waitFor(getBadge);
+      checkIcon(await waitFor(() => badge.querySelector('svg')));
+      badge.click();
+      checkIcon(await waitFor(() => getIcon()?.querySelector<SVGSVGElement>('span + svg')));
+    } finally {
+      style.remove();
+    }
+  });
+
   it('keeps its own direction on a page that reads from right to left', async () => {
     document.documentElement.setAttribute('dir', 'rtl');
 

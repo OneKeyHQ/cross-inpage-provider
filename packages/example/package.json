@@ -32,8 +32,9 @@
     "@metamask/eth-sig-util": "^7.0.2",
     "@metamask/onboarding": "^1.0.1",
     "@mizuwallet-sdk/core": "^1.4.0",
-    "@mysten/dapp-kit": "1.1.0",
+    "@mysten/dapp-kit-react": "1.1.0",
     "@mysten/sui": "2.18.0",
+    "@mysten/wallet-standard": "0.21.0",
     "@onekeyfe/cross-inpage-provider-core": "2.2.80",
     "@onekeyfe/cross-inpage-provider-types": "2.2.80",
     "@onekeyfe/onekey-aptos-provider": "2.2.80",
@@ -81,6 +82,7 @@
     "@uiw/react-codemirror": "^4.22.1",
     "@unisat/wallet-utils": "^1.0.0",
     "@uniswap/default-token-list": "^12.23.0",
+    "@wallet-standard/ui-registry": "1.1.1",
     "@walletconnect/core": "^2.13.0",
     "@walletconnect/sign-client": "^2.13.0",
     "@walletconnect/types": "^2.13.0",
@@ -151,6 +153,8 @@
     "typescript": "5.1.6"
   },
   "resolutions": {
+    "@mysten/dapp-kit-react/@mysten/dapp-kit-core": "1.1.0",
+    "@mysten/dapp-kit-core/@mysten/slush-wallet": "1.1.0",
     "form-data": "^4.0.4",
     "axios": "1.15.2"
   },

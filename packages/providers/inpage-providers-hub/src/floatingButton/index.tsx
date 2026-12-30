@@ -55,22 +55,20 @@ const textStyle = {
 
 const containerId = 'onekey-floating-widget';
 
+const riskIconStyle = { width: 16, height: 16, flexShrink: 0 };
+
 const SECURITY_INFO: Record<Exclude<EHostSecurityLevel, EHostSecurityLevel.Unknown>, { titleId: string; icon: any }> = {
   [EHostSecurityLevel.Security]: {
     titleId: 'verifiedSite',
-    icon: <VerifiedIcon style={{ width: 16, height: 16 }} />,
+    icon: <VerifiedIcon style={riskIconStyle} />,
   },
   [EHostSecurityLevel.High]: {
     titleId: 'maliciousSiteWarning',
-    icon: (
-      <HighRisk style={{ width: 16, height: 16 }} />
-    ),
+    icon: <HighRisk style={riskIconStyle} />,
   },
   [EHostSecurityLevel.Medium]: {
     titleId: 'suspectedMaliciousBehavior',
-    icon: (
-      <MediumRisk style={{ width: 16, height: 16 }} />
-    ),
+    icon: <MediumRisk style={riskIconStyle} />,
   },
 };
 
@@ -215,6 +213,7 @@ function IconButton({
   riskLevel?: EHostSecurityLevel;
 }) {
   const [showCloseButton, setIsShowCloseButton] = useState(false);
+  const hasBadge = riskLevel && riskLevel !== EHostSecurityLevel.Unknown;
   return (
     <div
       style={{
@@ -239,33 +238,48 @@ function IconButton({
         onClick();
       }}
     >
-      <div style={{ display: 'flex', alignItems: 'center', padding: '8px', flexDirection: side === 'left' ? 'row-reverse' : 'row' }}>
-        <Logo style={logoStyle} />
-        {riskLevel && riskLevel !== EHostSecurityLevel.Unknown ? (
+      {/* Anchor the badge to the visible button, even when the rest of the row is offscreen. */}
+      <div
+        style={{
+          position: 'relative',
+          display: 'flex',
+          flexShrink: 0,
+          alignItems: 'center',
+          justifyContent: 'center',
+          width: '40px',
+          height: '40px',
+        }}
+      >
+        <Logo
+          style={
+            hasBadge
+              ? { position: 'relative', width: '26px', height: '26px', [side]: '2px', bottom: '2px' }
+              : logoStyle
+          }
+        />
+        {hasBadge ? (
           <div
             style={{
               position: 'absolute',
-              height: '18px',
-              width: '18px',
               display: 'flex',
-              alignItems: 'center',
-              background: '#fff',
-              borderRadius: '6px',
+              [side]: '2px',
               bottom: '2px',
-              left: '24px',
+              background: '#fff',
+              borderRadius: '50%',
+              boxShadow: '0 0 0 2px #fff',
             }}
           >
             {SECURITY_INFO[riskLevel].icon}
           </div>
         ) : null}
-        {!dataLoaded && <span style={textStyle}>{isExpanded ? i18n.fetchingDAppInfo : ''}</span>}
       </div>
+      {!dataLoaded && <span style={textStyle}>{isExpanded ? i18n.fetchingDAppInfo : ''}</span>}
       {
         isDragging ? null : (
           <div
             style={{
               display: 'flex',
-              padding: '$4',
+              padding: 0,
               position: 'absolute',
               [side === 'left' ? 'right' : 'left']: '-6px',
               bottom: '-10px',
@@ -739,6 +753,8 @@ function App() {
       ref={containerRef}
       style={{
         position: 'fixed',
+        // On a page that reads from right to left the logo would be at the end outside the window.
+        direction: 'ltr',
         zIndex: 999_999,
         top: bottomNumber > 50 ? `${100 - bottomNumber}%` : 'auto',
         bottom: bottomNumber > 50 ? 'auto' : bottom,
@@ -747,10 +763,11 @@ function App() {
         right: isDragging ? "auto" : side === 'right' ? '0px' : 'auto',
         width: isDragging ? '40px' : '256px',
         background: '#fff',
-        borderRadius: isDragging ? '100%' : '12px',
+        borderRadius: isDragging ? '100%' : isExpanded ? '12px' : '18px',
         transition: isDragging ? 'none' : 'all 150ms cubic-bezier(0.4, 0, 0.2, 1)',
-        boxShadow:
-          '0px 0px 0px 1px rgba(0, 0, 0, 0.05), 0 10px 15px -3px rgb(0 0 0 / 0.1), 0 4px 6px -4px rgb(0 0 0 / 0.1)',
+        boxShadow: isExpanded
+          ? '0px 0px 0px 1px rgba(0, 0, 0, 0.05), 0 10px 15px -3px rgb(0 0 0 / 0.1), 0 4px 6px -4px rgb(0 0 0 / 0.1)'
+          : '0 0 0 1px rgba(0, 0, 0, 0.08), 0 2px 4px rgba(0, 0, 0, 0.06), 0 6px 16px rgba(0, 0, 0, 0.09)',
         transform: isDragging ? "unset" : (isExpanded ?
           `translateX(${side === 'right' ? '-20px' : '20px'})` :
           `translateX(${side === 'right' ? '216px' : '-216px'})`),
@@ -794,7 +811,19 @@ function App() {
   );
 }
 
+// The body can start later than this script, for example behind a slow script in the head.
+// The document changes its state when all of it is parsed, so the icon goes to the end of the body.
+const waitForBody = () =>
+  new Promise<void>((resolve) => {
+    if (document.body) {
+      resolve();
+      return;
+    }
+    document.addEventListener('readystatechange', () => resolve(), { once: true });
+  });
+
 async function injectIcon() {
+  await waitForBody();
   const { isShow, i18n: i18nResponse, settings } = await (
     window.$onekey as {
       $private: {

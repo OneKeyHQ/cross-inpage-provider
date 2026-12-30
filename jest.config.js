@@ -1,6 +1,11 @@
 module.exports = {
   preset: 'ts-jest',
   testEnvironment: 'jsdom',
+  globals: {
+    'ts-jest': {
+      tsconfig: '<rootDir>/tsconfig.jest.json',
+    },
+  },
   moduleNameMapper: {
     '^lodash-es$': '<rootDir>/node_modules/lodash',
     '^@onekeyfe/cross-inpage-provider-core$': '<rootDir>/packages/core/src/index.ts',
